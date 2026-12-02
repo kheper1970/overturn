@@ -1,23 +1,15 @@
-// Assembles the uploadable Front plugin: manifest + assets + the built script.
-import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, rmSync } from "node:fs";
-import path from "node:path";
+import { cp, mkdir, stat } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { execSync } from "node:child_process";
 
-const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const out = path.join(root, "dist", "app");
-rmSync(out, { recursive: true, force: true });
-mkdirSync(path.join(out, "assets"), { recursive: true });
-cpSync(path.join(root, "app"), out, { recursive: true });
-cpSync(path.join(root, "dist", "main.global.js"), path.join(out, "assets", "main.js"));
+const root = join(fileURLToPath(new URL(".", import.meta.url)), "..");
+const dist = join(root, "dist");
+const app = join(root, "app");
+const out = join(dist, "overturn-front-plugin.zip");
 
-const zip = (name) => {
-  try {
-    rmSync(path.join(root, "dist", name), { force: true });
-    execFileSync("zip", ["-qr", path.join(root, "dist", name), "."], { cwd: out });
-    console.log(`dist/${name}`);
-  } catch {
-    console.log("dist/app (zip not available; upload the folder)");
-  }
-};
-zip("overturn-front-plugin.zip");
+await mkdir(dist, { recursive: true });
+await cp(app, dist, { recursive: true });
+await stat(join(dist, "main.js"));
+execSync(`cd ${dist} && zip -r ${out} . -x "*.DS_Store"`, { stdio: "inherit" });
+console.log(`Packed: ${out}`);

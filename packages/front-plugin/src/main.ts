@@ -4,35 +4,48 @@ import {
   createDraftDetector,
   type DraftState,
   decideOnSend,
-  inScope,
   quickReasons,
   settingsFrom,
   statusLine,
   type ConversationSnapshot,
 } from "./capture";
 
-/** The slice of the Front App Framework client this app uses. */
 interface FrontSDK {
-  init?: () => FrontSDK;
-  on(event: string, handler: (data?: unknown) => unknown): void;
-  get<T = Record<string, unknown>>(paths: string | string[]): Promise<T>;
-  invoke(name: string, ...args: unknown[]): Promise<unknown>;
-  metadata<T = { settings: Record<string, unknown> }>(): Promise<T>;
-  context<T = Record<string, unknown>>(): Promise<T>;
-  request<T = unknown>(opts: Record<string, unknown>): Promise<T>;
+  conversations: {
+    get(id: string): Promise<FrontConversation>;
+    on(event: string, handler: (data: unknown) => void): void;
+  };
+  messages: {
+    list(conversationId: string): Promise<FrontMessage[]>;
+  };
+  settings: {
+    get(): Promise<Record<string, unknown>>;
+  };
+  users: {
+    me(): Promise<{ email: string; name: string }>;
+  };
 }
-declare global {
-  interface Window {
-    FrontSDK: { init(): FrontSDK };
-  }
+
+interface FrontConversation {
+  id: string;
+  subject: string | null;
+  from: { email: string; name: string } | null;
+  url: string | null;
 }
 
 interface FrontMessage {
-  id?: number;
-  value: string;
+  id: string;
+  body: string;
   type: string;
-  author?: { name?: string; email?: string; role?: string };
-  createdAt?: string;
+  from: { email?: string; name?: string } | null;
+  isAgent: boolean;
+  createdAt: string;
+}
+
+declare global {
+  interface Window {
+    Front: { init(): FrontSDK };
+  }
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -47,23 +60,18 @@ function el<K extends keyof HTMLElementTagNameMap>(
 }
 
 async function main(): Promise<void> {
-  const client = window.FrontSDK.init();
-  const meta = await client.metadata();
-  const settings: AppSettings = settingsFrom(meta.settings ?? {});
+  const sdk = window.Front.init();
+  const rawSettings = await sdk.settings.get();
+  const settings: AppSettings = settingsFrom(rawSettings);
   const detector = createDraftDetector({ minDraftChars: settings.minDraftChars });
 
   const root = document.getElementById("app")!;
   const status = el("div", { class: "status" }, "Waiting for a draft");
-  // One click picks the reason (what the scorecard counts); the note is optional detail.
   let reasonCode: string | null = null;
   const quick = el("div", { class: "quick", role: "radiogroup", "aria-label": "Why did you change it?" });
   const chips: HTMLButtonElement[] = [];
   for (const q of quickReasons(settings)) {
-    const b = el(
-      "button",
-      { type: "button", class: "chip", "data-code": q.code },
-      q.label,
-    ) as HTMLButtonElement;
+    const b = el("button", { type: "button", class: "chip", "data-code": q.code }, q.label) as HTMLButtonElement;
     b.addEventListener("click", () => {
       reasonCode = reasonCode === q.code ? null : q.code;
       for (const c of chips) c.classList.toggle("on", c.dataset.code === reasonCode);
@@ -71,138 +79,104 @@ async function main(): Promise<void> {
     chips.push(b);
     quick.appendChild(b);
   }
-  const reason = el("textarea", {
-    class: "reason",
-    rows: "2",
-    placeholder: "Anything else? Optional.",
-  }) as HTMLTextAreaElement;
+  const reason = el("textarea", { class: "reason", rows: "2", placeholder: "Anything else? Optional." }) as HTMLTextAreaElement;
   const mark = el("button", { type: "button", class: "link" }, "Use the current text as the draft");
   const note = el("div", { class: "note" }, "");
   root.append(status, quick, reason, mark, note);
-  void client.invoke("resize", { width: "100%", height: "260px" });
 
   let lastResult: { kind: string; changed: boolean; dedup: boolean } | null = null;
   const render = (): void => {
     status.textContent = statusLine(detector.current(), lastResult);
   };
 
-  const conversationId = (await client.get<{ "conversation.id": number }>("conversation.id"))["conversation.id"];
+  const conv = await sdk.conversations.get("current");
+  const messages = await sdk.messages.list(conv.id);
+  const conversation: ConversationSnapshot = {
+    id: conv.id,
+    subject: conv.subject,
+    requesterEmail: conv.from?.email ?? null,
+    requesterName: conv.from?.name ?? null,
+    messages: messages.map((m) => ({
+      id: m.id,
+      body: m.body,
+      type: m.type,
+      authorName: m.from?.name ?? null,
+      authorEmail: m.from?.email ?? null,
+      isAgent: m.isAgent,
+      createdAt: m.createdAt,
+    })),
+    url: conv.url,
+  };
 
-  // Scope: with a tag configured, a conversation without it is never read, not even the reply box.
-  if (settings.scopeTag) {
-    const tags = (await client.get<{ "conversation.tags": string[] }>("conversation.tags"))["conversation.tags"] ?? [];
-    if (!inScope(tags, settings)) {
-      status.textContent = `Not watching: no "${settings.scopeTag}" tag`;
-      quick.remove();
-      reason.remove();
-      mark.remove();
-      return;
-    }
-  }
-
-  // A drafting agent that recorded its run with the SDK: the draft is its output.
   try {
-    const found = await client.request<{ items: Array<{ id: string; output: unknown; agent: string }> }>({
-      url: `${settings.baseUrl}/v1/runs?externalId=${encodeURIComponent(`fr:${conversationId}`)}&agent=${encodeURIComponent(settings.agent)}&limit=1`,
-      type: "GET",
-      headers: { Authorization: "Bearer {{setting.overturn_api_key}}" },
-      secure: true,
-    });
-    const run = found.items[0];
-    if (run && typeof run.output === "string" && run.output.trim()) {
-      detector.set({ text: run.output, origin: "recorded", runId: run.id, at: Date.now() });
+    const resp = await fetch(
+      `${settings.baseUrl}/v1/runs?externalId=${encodeURIComponent(`fr:${conv.id}`)}&agent=${encodeURIComponent(settings.agent)}&limit=1`,
+      { headers: { Authorization: `Bearer ${rawSettings.overturn_api_key}` } },
+    );
+    if (resp.ok) {
+      const data = (await resp.json()) as { items: Array<{ id: string; output: unknown; agent: string }> };
+      const run = data.items[0];
+      if (run && typeof run.output === "string" && run.output.trim()) {
+        detector.set({ text: run.output, origin: "recorded", runId: run.id, at: Date.now() });
+      }
     }
   } catch {
-    // no recorded draft; the composer is watched instead
+    // no recorded draft
   }
 
-  const composer = await client.get<{ "conversation.comment.text": string }>("conversation.comment.text");
-  detector.onComposer(composer["conversation.comment.text"] ?? "");
-  client.on("conversation.comment.text.changed", (text) => {
-    if (detector.onComposer(typeof text === "string" ? text : "")) render();
+  sdk.conversations.on("message.created", (data) => {
+    const msg = data as { body?: string; type?: string };
+    if (msg.body && msg.type === "reply") {
+      if (detector.onComposer(msg.body)) render();
+    }
   });
+
   mark.addEventListener("click", async () => {
-    const now = await client.get<{ "conversation.comment.text": string }>("conversation.comment.text");
-    const text = now["conversation.comment.text"] ?? "";
-    if (!text.trim()) return;
-    detector.set({ text, origin: "manual", at: Date.now() });
-    lastResult = null;
-    render();
+    const msgs = await sdk.messages.list(conv.id);
+    const last = msgs[msgs.length - 1];
+    if (last && last.body.trim()) {
+      detector.set({ text: last.body, origin: "manual", at: Date.now() });
+      lastResult = null;
+      render();
+    }
   });
+
   render();
 
-  const readFields = async (): Promise<Record<string, unknown>> => {
-    if (settings.decisionFields.length === 0) return {};
-    const paths = settings.decisionFields.map((f) => `conversation.customField:${f.id}`);
-    const values = await client.get<Record<string, unknown>>(paths);
-    return Object.fromEntries(settings.decisionFields.map((f, i) => [f.label, values[paths[i]!] ?? null]));
-  };
-  const draftFields = await readFields();
-
-  client.on("conversation.save", async () => {
+  sdk.conversations.on("message.sending", async (data) => {
     const draft: DraftState | null = detector.current();
-    // Nothing beyond the reply box is read until a draft exists: a human-only thread never
-    // leaves Front and is never even loaded into this iframe.
-    if (!draft) return true;
-    const kind = await client.get<{ "conversation.comment.type": string }>("conversation.comment.type");
-    if (kind["conversation.comment.type"] === "internalNote" && !settings.captureInternalNotes) return true;
-    const data = await client.get<Record<string, unknown>>([
-      "conversation.comment.text",
-      "conversation.comment.type",
-      "conversation.subject",
-      "conversation.customer.email",
-      "conversation.customer.name",
-      "conversation.comments",
-      "currentUser.email",
-    ]);
-    const comments = (data["conversation.comments"] as FrontMessage[] | undefined) ?? [];
-    const conversation: ConversationSnapshot = {
-      id: conversationId,
-      subject: (data["conversation.subject"] as string | null) ?? null,
-      customerEmail: (data["conversation.customer.email"] as string | null) ?? null,
-      customerName: (data["conversation.customer.name"] as string | null) ?? null,
-      comments: comments.map((c) => ({
-        id: c.id,
-        value: c.value,
-        type: c.type,
-        authorName: c.author?.name ?? null,
-        authorEmail: c.author?.email ?? null,
-        isAgent: c.author?.role !== undefined && c.author.role !== "end-user",
-        createdAt: c.createdAt ?? null,
-      })),
-      fields: await readFields(),
-      url: `${location.ancestorOrigins?.[0] ?? ""}/agent/conversations/${conversationId}`,
-    };
+    if (!draft) return;
+    const msg = data as { body?: string; type?: string };
+    const sendText = msg.body ?? "";
+    const sendType = msg.type ?? "reply";
+
     const decision = decideOnSend({
       conversation,
       draft,
-      draftFields,
-      send: {
-        text: (data["conversation.comment.text"] as string) ?? "",
-        type: (data["conversation.comment.type"] as string) ?? "publicReply",
-        fields: conversation.fields,
-      },
+      send: { text: sendText, type: sendType },
       reasonCode,
       reason: reason.value,
-      actor: (data["currentUser.email"] as string | null) ?? null,
+      actor: (await sdk.users.me()).email,
       settings,
       now: Date.now(),
     });
-    if (decision.action === "skip") return true;
+
+    if (decision.action === "skip") return;
     if (decision.action === "need-reason") {
       chips[0]?.focus();
-      // Rejecting with a string blocks the submit and shows the message to the agent.
-      throw `Overturn: pick why you changed the ${decision.changedFields.length ? decision.changedFields.join(", ") : "reply"} in the Overturn panel (one click).`;
+      throw new Error("Overturn: pick why you changed the reply in the Overturn panel (one click).");
     }
+
     try {
-      const r = await client.request<CaptureResult>({
-        url: `${settings.baseUrl}/v1/capture`,
-        type: "POST",
-        contentType: "application/json",
-        data: JSON.stringify(decision.body),
-        headers: { Authorization: "Bearer {{setting.overturn_api_key}}" },
-        secure: true,
+      const resp = await fetch(`${settings.baseUrl}/v1/capture`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${rawSettings.overturn_api_key}`,
+        },
+        body: JSON.stringify(decision.body),
       });
+      const r = (await resp.json()) as CaptureResult;
       lastResult = { kind: r.kind, changed: r.changed, dedup: r.deduplicated };
       note.textContent = r.changed && r.case ? `Case: ${r.case.title}` : "";
       reason.value = "";
@@ -211,10 +185,8 @@ async function main(): Promise<void> {
       detector.set(null);
       render();
     } catch (e) {
-      // Never block the agent's work on our failure; say so in the panel.
       note.textContent = `Overturn could not save this correction (${(e as { status?: number }).status ?? "network"}).`;
     }
-    return true;
   });
 }
 

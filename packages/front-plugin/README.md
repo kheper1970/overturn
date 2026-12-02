@@ -1,20 +1,29 @@
 # Overturn for Front
 
-**Captures what the AI drafted, what the agent sent, and why, as a replayable case.**
-
-## Install
-
-1. Build: `pnpm --filter @overturn-ai/front-plugin build`
-2. Upload `dist/overturn-front-plugin.zip` in Front -> Settings -> Plugins -> Upload
-3. Settings: `overturn_api_key`, `agent`, and optionally `decision_fields`, `reason_pack`, `require_reason`
+Captures what the AI drafted, what the agent sent, and why, as a replayable case.
 
 ## What it does
 
-- **Draft inserted - N words** once an AI assist, macro or paste lands in the reply box.
-- A **reason** picker with the support pack's codes and an optional note.
-- On **Send**, sent as drafted is an approve; changed is an edit, with the reason as the case title.
-- Overturn failing never blocks the send.
+A Front plugin that sits in the conversation sidebar:
 
-## Source
+1. Detects a draft landing in the reply box and shows `Draft inserted · N words`.
+2. Offers the reason picker (support or claims pack) with an optional note.
+3. On send, POST /v1/capture with source: "front", externalId: "fr:<conversation id>".
+4. Honours require_reason: a changed reply is blocked until there is a reason.
+5. Never blocks the send — a failed capture logs and gets out of the way.
 
-[`packages/front-plugin`](https://github.com/overturn-ai/overturn/tree/main/packages/front-plugin)
+## Build
+
+```bash
+pnpm --filter @overturn-ai/front-plugin build
+```
+
+## Test
+
+```bash
+pnpm --filter @overturn-ai/front-plugin test
+```
+
+## License
+
+Apache-2.0
