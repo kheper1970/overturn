@@ -11,7 +11,7 @@ import {
   type TicketSnapshot,
 } from "./capture";
 
-/** The slice of the Front API client this app uses. */
+/** The slice of the Zendesk App Framework (ZAF) client this app uses. */
 interface ZafClient {
   init?: () => ZafClient;
   on(event: string, handler: (data?: unknown) => unknown): void;
@@ -23,7 +23,7 @@ interface ZafClient {
 }
 declare global {
   interface Window {
-    FrontClient: { init(): ZafClient };
+    ZAFClient: { init(): ZafClient };
   }
 }
 
@@ -47,7 +47,7 @@ function el<K extends keyof HTMLElementTagNameMap>(
 }
 
 async function main(): Promise<void> {
-  const client = window.FrontClient.init();
+  const client = window.ZAFClient.init();
   const meta = await client.metadata();
   const settings: AppSettings = settingsFrom(meta.settings ?? {});
   const detector = createDraftDetector({ minDraftChars: settings.minDraftChars });

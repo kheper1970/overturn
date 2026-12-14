@@ -23,7 +23,7 @@ interface ZafClient {
 }
 declare global {
   interface Window {
-    IntercomClient: { init(): ZafClient };
+    ZAFClient: { init(): ZafClient };
   }
 }
 
@@ -47,7 +47,7 @@ function el<K extends keyof HTMLElementTagNameMap>(
 }
 
 async function main(): Promise<void> {
-  const client = window.IntercomClient.init();
+  const client = window.ZAFClient.init();
   const meta = await client.metadata();
   const settings: AppSettings = settingsFrom(meta.settings ?? {});
   const detector = createDraftDetector({ minDraftChars: settings.minDraftChars });
